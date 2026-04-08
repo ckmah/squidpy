@@ -264,7 +264,7 @@ def _score_helper(
 
 @njit(parallel=True, fastmath=True, cache=True)
 def _occur_count(
-    spatial_x: NDArrayA, spatial_y: NDArrayA, thresholds: NDArrayA, label_idx: NDArrayA, n: int, k: int, l_val: int
+    coords: NDArrayA, thresholds: NDArrayA, label_idx: NDArrayA, n: int, k: int, l_val: int
 ) -> NDArrayA:
     # Allocate a 2D array to store a flat local result per point.
     k2 = k * k
@@ -274,9 +274,10 @@ def _occur_count(
         for j in range(n):
             if i == j:
                 continue
-            dx = spatial_x[i] - spatial_x[j]
-            dy = spatial_y[i] - spatial_y[j]
-            d2 = dx * dx + dy * dy
+            d2 = np.float32(0.0)
+            for d in range(coords.shape[1]):
+                diff = coords[i, d] - coords[j, d]
+                d2 += diff * diff
 
             pair = label_idx[i] * k + label_idx[j]  # fixed in r–loop
             base = pair * l_val  # first cell for that pair
@@ -293,16 +294,14 @@ def _occur_count(
 
 
 @njit(parallel=True, fastmath=True, cache=True)
-def _co_occurrence_helper(v_x: NDArrayA, v_y: NDArrayA, v_radium: NDArrayA, labs: NDArrayA) -> NDArrayA:
+def _co_occurrence_helper(coords: NDArrayA, v_radium: NDArrayA, labs: NDArrayA) -> NDArrayA:
     """
     Fast co-occurrence probability computation using the new numba-accelerated counting.
 
     Parameters
     ----------
-    v_x : np.ndarray, float64
-         x–coordinates.
-    v_y : np.ndarray, float64
-         y–coordinates.
+    coords : np.ndarray, shape (n_cells, n_dims)
+         Spatial coordinates. Supports 2D and 3D (or any dimensionality).
     v_radium : np.ndarray, float64
          Distance thresholds (in ascending order).
     labs : np.ndarray
@@ -315,7 +314,7 @@ def _co_occurrence_helper(v_x: NDArrayA, v_y: NDArrayA, v_radium: NDArrayA, labs
     labs_unique : np.ndarray
          Array of unique labels.
     """
-    n = len(v_x)
+    n = coords.shape[0]
     labs_unique = np.unique(labs)
     k = len(labs_unique)
     # l_val is the number of bins; here we assume the thresholds come from v_radium[1:].
@@ -324,7 +323,7 @@ def _co_occurrence_helper(v_x: NDArrayA, v_y: NDArrayA, v_radium: NDArrayA, labs
     thresholds = (v_radium[1:]) ** 2
 
     # Compute co-occurence counts.
-    counts = _occur_count(v_x, v_y, thresholds, labs, n, k, l_val)
+    counts = _occur_count(coords, thresholds, labs, n, k, l_val)
 
     occ_prob = np.zeros((k, k, l_val), dtype=np.float64)
     row_sums = counts.sum(axis=0)
@@ -393,11 +392,8 @@ def co_occurrence(
     if len(interval) <= 1:
         raise ValueError(f"Expected interval to be of length `>= 2`, found `{len(interval)}`.")
 
-    spatial_x = spatial[:, 0]
-    spatial_y = spatial[:, 1]
-
     # Compute co-occurrence probabilities using the fast numba routine.
-    out = _co_occurrence_helper(spatial_x, spatial_y, interval, labs)
+    out = _co_occurrence_helper(spatial, interval, labs)
     start = logg.info(f"Calculating co-occurrence probabilities for `{len(interval)}` intervals")
 
     if copy:
